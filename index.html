@@ -23,12 +23,50 @@ table{border-collapse:collapse;width:100%;background:#fff;font-size:.85rem}th{ba
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:.4em 0}.chip{border:1px solid #3a7d44;background:#fff;color:#3a7d44;border-radius:16px;padding:5px 11px;font-size:.85rem}.chip.on{background:#3a7d44;color:#fff}
 .stable{display:none}@media(min-width:900px){.stable{display:table}#scards,#ssortbox{display:none}}
 ul.tc{columns:2;font-size:.85rem;font-family:monospace}footer{margin:2em 0 1em;font-size:.82rem;color:#666;border-top:1px solid #ccc;padding-top:.6em}
+
+.distpanel{background:#fff;border:1px solid #c5d8c5;border-radius:10px;padding:12px;margin:.6em 0;min-width:0;overflow-wrap:anywhere}
+.distpanel h2{margin:0 0 .5em;font-size:1.1rem}
+.distpanel label{display:block;font-size:.88rem;color:#444;font-weight:600;margin-bottom:3px}
+.distpanel .distrow{display:flex;gap:8px}
+.distpanel input,.distpanel button{min-height:48px;font-size:16px;border-radius:8px}
+.distpanel input{min-width:0;width:100%}
+.distpanel button{padding:10px 12px;border:1px solid #3a7d44;background:#fff;color:#2d6b36;font-weight:600;cursor:pointer;min-width:0}
+.distpanel .distprimary{background:#3a7d44;color:#fff}
+.distpanel #distgo{flex:0 0 64px;width:64px}
+.distactions,.distfilters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:8px}
+.distfilters{align-items:end}
+.distcurrent{margin-top:10px;font-size:.95rem;color:#1d2a1d}
+.diststatus{font-size:.92rem;margin-top:6px}
+.diststatus:empty{display:none}
+.diststatus.error{background:#fff0e6;color:#8a3000;padding:8px;border-radius:6px}
+.distnote{font-size:.78rem;color:#666;margin-top:4px}
+.distline{margin:.35em 0;font-weight:600;color:#245c2d;overflow-wrap:anywhere}
+@media(min-width:900px){
+.distpanel{display:grid;grid-template-columns:2fr 1.6fr 1.4fr;gap:8px 12px;align-items:end}
+.distpanel h2,.distpanel .distcurrent,.distpanel .diststatus,.distpanel .distnote{grid-column:1/-1;margin:0}
+.distpanel .distactions,.distpanel .distfilters{margin-top:0}
+.ptable .distline{min-width:100px;max-width:200px}
+}
+@media(max-width:899px){
+#props .card{overflow-wrap:anywhere}
+#props .grid>*{min-width:0}
+#props .grid select,#props .grid input{min-width:0;max-width:100%}
+}
 </style></head><body>
 <h1>Homestead Land Search (SC)</h1>
 <p class="intro">Land and land-with-house within ~100 miles of Greenville, SC. Data gathered 2026-10-11.</p>
 <div class="tabs"><button class="tab on" data-t="props">Properties</button><button class="tab" data-t="srcs">Sources</button></div>
 
 <section id="props">
+<section class="distpanel" id="distpanel" aria-labelledby="disttitle">
+<h2 id="disttitle">Search by distance</h2>
+<form id="distform"><label for="distaddr">Address, city, or ZIP code</label><div class="distrow"><input id="distaddr" type="text" name="address" autocomplete="street-address" enterkeyhint="search" maxlength="200" placeholder="e.g. Anderson, SC"><button class="distprimary" id="distgo" type="submit">Go</button></div></form>
+<div class="distactions"><button type="button" id="distgeo">Use my current location</button><button type="button" id="distreset">Reset to Greenville</button></div>
+<div class="distfilters"><div><label for="distmax">Max distance (miles)</label><input id="distmax" type="number" inputmode="decimal" min="0" step="any" placeholder="Any distance"></div><button type="button" id="distsort">Sort nearest first</button></div>
+<div class="distcurrent" id="distcurrent"></div>
+<div class="diststatus" id="diststatus" role="status" aria-live="polite"></div>
+<div class="distnote" id="distnote">Address lookup by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener">OpenStreetMap Nominatim</a>.<span id="distprivacy" class="hide"> Sharing this page or a listing link includes the starting location.</span></div>
+</section>
 <details open><summary>Filter &amp; sort</summary>
 <div class="grid">
 <div class="full"><input id="pq" type="search" placeholder="Search address, notes, water…"></div>
@@ -96,8 +134,94 @@ const FK=['smax','pq','pcounty','amin','amax','pmax','mmax','house','tax','water
 const FD={};FK.forEach(i=>{const e=$(i);FD[i]=e.type=='checkbox'?(e.checked?'1':''):e.value});
 FK.forEach(i=>{const v=UP.get(i);if(v==null)return;const e=$(i);if(e.type=='checkbox')e.checked=v=='1';else e.value=v});
 if(UP.get('q')&&!UP.get('pq'))$('pq').value=UP.get('q');
-function syncURL(){if(onlyId)return;const u=new URLSearchParams();FK.forEach(i=>{const e=$(i);const v=e.type=='checkbox'?(e.checked?'1':''):e.value;if(v!==FD[i])u.set(i,v)});if(pk!='ppaN')u.set('sort',pk);if(pd!=1)u.set('dir','-1');const qs=u.toString();history.replaceState(null,'',location.pathname+(qs?'?'+qs:''))}
-function share(id){const u=BASE+'?id='+encodeURIComponent(id);if(navigator.share){navigator.share({url:u}).catch(()=>{})}else if(navigator.clipboard){navigator.clipboard.writeText(u).then(()=>alert('Link copied:\n'+u),()=>prompt('Copy this link:',u))}else prompt('Copy this link:',u)}
+// ---- distance from a chosen origin
+const DIST_KEY='homestead.distanceOrigin.v1';
+const DIST_CACHE_KEY='homestead.geocodeCache.v1';
+let distOrigin=null,distRequest=0,distGeoTimer=null,distFetchController=null,distLastRequest=0;
+let distQueue=Promise.resolve();
+const distCache=new Map();
+function distNumber(v){if(v==null||String(v).trim()==='')return null;const n=Number(v);return Number.isFinite(n)?n:null}
+function distCoords(lat,lon){const a=distNumber(lat),b=distNumber(lon);return a!=null&&b!=null&&Math.abs(a)<=90&&Math.abs(b)<=180?{lat:a,lon:b}:null}
+function distParse(v){if(typeof v!='string')return null;const parts=v.split(',');return parts.length===2?distCoords(parts[0],parts[1]):null}
+function distCoordsText(o){return String(o.lat)+','+String(o.lon)}
+function distLabel(v){return typeof v=='string'?v.trim().slice(0,200):''}
+function distMessage(msg,error=false){document.getElementById('diststatus').textContent=msg;document.getElementById('diststatus').classList.toggle('error',error)}
+function distCalculate(o,d){
+ const p=distCoords(d.lat,d.lon);
+ if(!p)return {miles:null,dir:''};
+ const rad=Math.PI/180,a=o.lat*rad,b=p.lat*rad,dp=(p.lat-o.lat)*rad,dl=(p.lon-o.lon)*rad;
+ const h=Math.min(1,Math.sin(dp/2)**2+Math.cos(a)*Math.cos(b)*Math.sin(dl/2)**2);
+ const miles=3958.7613*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));
+ const y=Math.sin(dl)*Math.cos(b),x=Math.cos(a)*Math.sin(b)-Math.sin(a)*Math.cos(b)*Math.cos(dl);
+ const bearing=(Math.atan2(y,x)/rad+360)%360;
+ const dir=miles<.05?'':['N','NE','E','SE','S','SW','W','NW'][Math.round(bearing/45)%8];
+ return {miles,dir};
+}
+function distMiles(d){return distOrigin?d.originMiles:d.milesN}
+function distValue(d){return d.originMiles==null?'—':d.originMiles.toFixed(1)+' mi'+(d.originDir?' '+esc(d.originDir):'')}
+function distApply(o,persist=true){
+ distOrigin=o;
+ L.forEach(d=>{const r=o?distCalculate(o,d):{miles:null,dir:''};d.originMiles=r.miles;d.originDir=r.dir});
+ if(persist){try{if(o)localStorage.setItem(DIST_KEY,JSON.stringify(o));else localStorage.removeItem(DIST_KEY)}catch(e){}}
+ $('distaddr').value=o&&o.kind=='address'?o.label:'';
+ $('distcurrent').textContent=o?'Distances are straight-line miles from '+o.label+'.':'Default distances are from Greenville, SC.';
+ document.querySelector('.ptable th[data-k="milesN"]').textContent=o?'Distance':'Mi';
+ $('distprivacy').classList.toggle('hide',!o);
+}
+function distURLParams(u){
+ u.delete('from');u.delete('from_label');
+ if(distOrigin){u.set('from',distCoordsText(distOrigin));if(distOrigin.label)u.set('from_label',distOrigin.label)}
+}
+function distQuery(u){return u.toString().replace(/(^|&)from=([^&]*)/g,(_,p,v)=>p+'from='+v.replace(/%2C/ig,','))}
+function distCancel(){
+ distRequest++;
+ if(distGeoTimer){clearTimeout(distGeoTimer);distGeoTimer=null}
+ if(distFetchController){distFetchController.abort();distFetchController=null}
+ return distRequest;
+}
+try{
+ const cached=JSON.parse(localStorage.getItem(DIST_CACHE_KEY)||'[]');
+ if(Array.isArray(cached))cached.slice(-30).forEach(e=>{if(Array.isArray(e)&&typeof e[0]=='string'&&e[1]&&distCoords(e[1].lat,e[1].lon))distCache.set(e[0],e[1])});
+}catch(e){}
+function distInit(){
+ let o=null,warning='';
+ if(UP.has('from')){
+   const p=distParse(UP.get('from'));
+   if(p){const label=distLabel(UP.get('from_label'));o={...p,label:label||distCoordsText(p),kind:label=='your current location'?'geo':label?'address':'coords'}}
+   else warning='The starting location in this link is not valid. Enter an address or use your current location.';
+ }
+ const fromURL=!!o;
+ if(!o){
+   try{
+     const saved=JSON.parse(localStorage.getItem(DIST_KEY)||'null');
+     const p=saved&&distCoords(saved.lat,saved.lon);
+     if(p)o={...p,label:distLabel(saved.label)||distCoordsText(p),kind:['geo','coords','address'].includes(saved.kind)?saved.kind:'address'};
+   }catch(e){}
+ }
+ distApply(o,false);
+ if(fromURL){try{localStorage.setItem(DIST_KEY,JSON.stringify(o))}catch(e){}}
+ if(warning)distMessage(warning,true);
+}
+distInit();
+function syncURL(){
+ $('distmax').value=$('mmax').value;
+ if(onlyId){
+   const u=new URLSearchParams(location.search);
+   if(!distOrigin&&!u.has('from')&&!u.has('from_label'))return;
+   distURLParams(u);
+   const qs=distQuery(u);
+   history.replaceState(null,'',location.pathname+(qs?'?'+qs:'')+location.hash);
+   return;
+ }
+ const u=new URLSearchParams();
+ FK.forEach(i=>{const e=$(i);const v=e.type=='checkbox'?(e.checked?'1':''):e.value;if(v!==FD[i])u.set(i,v)});
+ if(pk!='ppaN')u.set('sort',pk);
+ if(pd!=1)u.set('dir','-1');
+ distURLParams(u);
+ const qs=distQuery(u);
+ history.replaceState(null,'',location.pathname+(qs?'?'+qs:''));
+}
+function share(id){let u=BASE+'?id='+encodeURIComponent(id);if(distOrigin){const p=new URLSearchParams({id});distURLParams(p);u=BASE+'?'+distQuery(p)}if(navigator.share){navigator.share({url:u}).catch(()=>{})}else if(navigator.clipboard){navigator.clipboard.writeText(u).then(()=>alert('Link copied:\n'+u),()=>prompt('Copy this link:',u))}else prompt('Copy this link:',u)}
 const WATER=/creek|river|pond|lake|spring|stream|branch/i;
 const val=(v,pt)=>!v||/^not yet checked$/i.test(v)?'<span class="nc">not yet checked</span>':esc(v)+(pt&&/point/i.test(v)?' <span class="pt">(single-point check)</span>':'');
 const sep=d=>`<span class="badge ${{likely:'b-ok',possible:'b-mid',unlikely:'b-bad'}[d.septic_screen]||''}">Septic ${esc(d.septic_screen)}${d.septic_pct!==''?' ('+esc(d.septic_pct)+'% of parcel)':''}</span>`;
@@ -113,11 +237,11 @@ function badges(d){let b='';if(d.easement_flag)b+=`<span class="badge b-ease">�
 if(d.house_y_n=='Y')b+='<span class="badge b-house">House</span>';else if(d.house_y_n=='N')b+='<span class="badge">Land only</span>';else b+='<span class="badge">House unknown</span>';
 if(d.meets_1ac)b+=`<span class="badge ${d.meets_1ac=='Y'?'b-ok':'b-bad'}">≥1 ac buildable: ${esc(d.meets_1ac)}</span>`;if(d.septic_screen)b+=sep(d);
 if(!isNaN(window._smax)&&isNaN(parseFloat(d.pct_slope_avg)))b+='<span class="badge b-warn">No slope data, shown anyway</span>';if(d.sus)b+='<span class="badge b-warn">⚠ Price looks wrong, verify</span>';return b}
-function pcmp(a,b){let x=a[pk],y=b[pk];if(x==='')x=null;if(y==='')y=null;if(typeof x=='number'||typeof y=='number'||x==null||y==null){if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (x-y)*pd}return String(x).localeCompare(String(y))*pd}
+function pcmp(a,b){let x=a[pk],y=b[pk];if(distOrigin&&pk=='milesN'){x=distMiles(a);y=distMiles(b)}if(x==='')x=null;if(y==='')y=null;if(typeof x=='number'||typeof y=='number'||x==null||y==null){if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (x-y)*pd}return String(x).localeCompare(String(y))*pd}
 function prender(){const q=$('pq').value.toLowerCase(),c=$('pcounty').value,amin=parseFloat($('amin').value),amax=parseFloat($('amax').value),pmax=parseFloat($('pmax').value),mmax=parseFloat($('mmax').value),h=$('house').value,t=$('tax').value,w=$('water').checked;
 const bmin=parseFloat($('bmin').value);const smax=parseFloat($('smax').value);window._smax=smax;const slo=d=>{const v=parseFloat(d.pct_slope_avg);return isNaN(v)?null:v};
 const R=onlyId?L.filter(d=>d.id==onlyId):L.filter(d=>(!$('chk').checked||d.checked)&&(!$('slikely').checked||d.septic_screen=='likely')&&(isNaN(bmin)||(d.bacN??-1)>=bmin)&&(!q||[d.title,d.county,d.notes,d.water_features,d.source,d.zoning].join(' ').toLowerCase().includes(q))&&(!c||d.county==c)&&(!$('psrc').value||d.source==$('psrc').value)
-&&(isNaN(amin)||(d.acresN??0)>=amin)&&(isNaN(amax)||(d.acresN??1e9)<=amax)&&(isNaN(pmax)||d.priceN==null||d.priceN<=pmax)&&(isNaN(mmax)||(d.milesN??1e9)<=mmax)
+&&(isNaN(amin)||(d.acresN??0)>=amin)&&(isNaN(amax)||(d.acresN??1e9)<=amax)&&(isNaN(pmax)||d.priceN==null||d.priceN<=pmax)&&(isNaN(mmax)||(distMiles(d)??1e9)<=mmax)
 &&(!h||d.house_y_n==h)&&(t=='inc'||(t=='exc'?!d.tax:d.tax))&&(!$('auction').checked||isAuc(d))&&(!w||WATER.test(d.water_features))&&(isNaN(smax)||slo(d)==null||slo(d)<=smax)).sort(pcmp);syncURL();
 $('pcount').textContent=onlyId?(R.length?`Showing 1 shared listing (${L.length} total)`:`Listing ${onlyId} not found`):`Showing ${R.length} of ${L.length}`;$('onlybar').classList.toggle('hide',!onlyId);
 const f=(l,v)=>`<div class="f"><b>${l}:</b> ${v}</div>`;const o=(l,v)=>v?f(l,esc(v)):'';
@@ -125,7 +249,7 @@ const util=d=>[d.water_public&&'water: '+d.water_public,d.sewer_public&&'sewer: 
 const compsHtml=d=>{if(!d.comps_done)return f('Comparable sales','<span class="nc">not yet checked</span>');if(!d.comps.length)return f('Comparable sales','<span class="nc">none found (no public sold record nearby with similar acreage in last 24 months)</span>');
 const vs=d.compVs==null?'':` · asking is <b>${Math.abs(d.compVs)}% ${d.compVs<0?'below':'above'}</b> comps`;
 return `<details${onlyId?' open':''}><summary><b>Comparable sales (${d.comps.length})</b>: median ${money(d.compMed)}/ac${vs}</summary>`+d.comps.map(c=>{const p=(v,u)=>v!==''?esc(v)+u:'n/a';return `<div class="f" style="border-top:1px solid #ddd;padding-top:6px">${ext(c.link,esc(c.address)+', '+esc(c.city)+' ↗')}<br>Sold ${esc(c.sold_date)} · ${money(+c.sold_price)} · ${esc(c.acres)} ac · <b>${money(+c.price_per_acre)}/ac</b> · ${esc(c.miles_from_listing)} mi away · ${esc(c.county)} Co.<br>Buildable ${p(c.buildable_pct,'%')}${c.price_per_buildable_acre?' · '+money(+c.price_per_buildable_acre)+'/buildable ac':''} · Septic ${p(c.septic_screen,'')} · Slope ${p(c.pct_slope_avg,'%')} · Outside flood ${p(c.pct_outside_flood,'%')} · Trees ${p(c.pct_tree_cover,'%')}<br>Water: ${p(c.water_features,'')} · Utilities: ${esc(c.utilities)}${c.parcel_match&&!/high|medium/.test(c.parcel_match)?' <span class="pt">(parcel not matched, land checks skipped)</span>':''}</div>`}).join('')+'</details>'};
-$('pcards').innerHTML=R.map(d=>`<div class="card${onlyId?' hl':''}" id="card-${esc(d.id)}"><h3>${esc(d.title)}</h3><div class="meta">${esc(d.county)} Co. · ${d.milesN!=null?d.milesN+' mi '+esc(d.direction)+' of Greenville':''}${d.approx?' <span class="pt">(approx. location: town)</span>':''} · ${esc(d.source)}</div>
+$('pcards').innerHTML=R.map(d=>`<div class="card${onlyId?' hl':''}" id="card-${esc(d.id)}"><h3>${esc(d.title)}</h3><div class="meta">${esc(d.county)} Co. · ${d.milesN!=null?d.milesN+' mi '+esc(d.direction)+' of Greenville':''}${d.approx?' <span class="pt">(approx. location: town)</span>':''} · ${esc(d.source)}</div>${distOrigin?`<div class="distline">Distance from ${esc(distOrigin.label)}: ${distValue(d)}</div>`:''}
 <div>${badges(d)}</div>
 ${bidLine(d)}
 <div class="nums"><span><b>${d.acresN??'?'}</b> ac</span><span><b>${d.tax?'—':money(d.priceN)}</b>${d.tax?' (no asking price)':''}</span><span><b>${d.ppaN!=null?money(d.ppaN):'—'}</b>/ac</span></div>
@@ -133,7 +257,7 @@ ${f('Water features',d.water_features&&d.water_features!='none stated'?esc(d.wat
 ${f('Buildable',bld(d))}${d.ppbN!=null?f('$/buildable acre',money(d.ppbN)):''}${f('Septic',sepTxt(d))}${f('Avg slope',pv(d,d.pct_slope_avg,'%'))}${f('Outside flood zone',pv(d,d.pct_outside_flood,'%'))}${f('Tree cover',pv(d,d.pct_tree_cover,'%'))}${f('Parcel match',d.parcel_match?esc(d.parcel_match)+(d.parcel_tms?' · TMS '+esc(d.parcel_tms):''):NC)}${d.check_notes?'<details'+(onlyId?' open':'')+'><summary>Check notes ('+esc(d.checks_date)+')</summary><div class="f">'+esc(d.check_notes)+'</div></details>':''}
 ${f('Utilities',util(d)?esc(util(d)):'<span class="nc">not yet checked</span>')}${o('Zoning',d.zoning)}${o('Road frontage (ft)',d.road_frontage_ft)}${o('Status',d.status)}${o('Found',d.date_found)}
 ${compsHtml(d)}${o('Notes',d.notes)}${ext(d.link,'View listing ↗','view')}<button class="share" data-id="${esc(d.id)}">🔗 Share link</button></div>`).join('');
-$('ptb').innerHTML=R.map(d=>`<tr><td>${ext(d.link,esc(d.title))}</td><td>${esc(d.county)}</td><td>${d.milesN??''} ${esc(d.direction)}${d.approx?'<br><span class="pt">approx. (town)</span>':''}</td><td>${d.acresN??''}</td><td>${d.tax?'—':money(d.priceN)}</td><td>${money(d.ppaN)}</td><td>${badges(d)}${bidLine(d)}</td><td>${esc(d.water_features)}</td><td>${bld(d)}</td><td>${money(d.ppbN)}</td><td>${sepTxt(d)}<br>slope ${pv(d,d.pct_slope_avg,'%')}<br>flood-free ${pv(d,d.pct_outside_flood,'%')}<br>trees ${pv(d,d.pct_tree_cover,'%')}</td><td>${d.parcel_match?esc(d.parcel_match)+'<br>TMS '+esc(d.parcel_tms):NC}${d.check_notes?'<details><summary>notes</summary>'+esc(d.check_notes)+'</details>':''}</td><td>${esc(d.date_found)}</td><td>${esc(d.notes)}</td></tr>`).join('')}
+$('ptb').innerHTML=R.map(d=>`<tr><td>${ext(d.link,esc(d.title))}</td><td>${esc(d.county)}</td><td>${distOrigin?`<div class="distline">Distance from ${esc(distOrigin.label)}: ${distValue(d)}</div><div class="meta">Greenville: ${d.milesN??'—'}${d.milesN!=null?' mi '+esc(d.direction):''}</div>`:`${d.milesN??''} ${esc(d.direction)}`}${d.approx?'<br><span class="pt">approx. (town)</span>':''}</td><td>${d.acresN??''}</td><td>${d.tax?'—':money(d.priceN)}</td><td>${money(d.ppaN)}</td><td>${badges(d)}${bidLine(d)}</td><td>${esc(d.water_features)}</td><td>${bld(d)}</td><td>${money(d.ppbN)}</td><td>${sepTxt(d)}<br>slope ${pv(d,d.pct_slope_avg,'%')}<br>flood-free ${pv(d,d.pct_outside_flood,'%')}<br>trees ${pv(d,d.pct_tree_cover,'%')}</td><td>${d.parcel_match?esc(d.parcel_match)+'<br>TMS '+esc(d.parcel_tms):NC}${d.check_notes?'<details><summary>notes</summary>'+esc(d.check_notes)+'</details>':''}</td><td>${esc(d.date_found)}</td><td>${esc(d.notes)}</td></tr>`).join('')}
 ['smax','pq','pcounty','amin','amax','pmax','mmax','house','tax','water','psrc','bmin','chk','slikely','auction'].forEach(i=>{$(i).oninput=prender;$(i).onchange=prender});
 $('psort').onchange=e=>{pk=e.target.value;prender()};$('pdir').onchange=e=>{pd=+e.target.value;prender()};
 document.querySelectorAll('th[data-k]').forEach(th=>th.onclick=()=>{const k=th.dataset.k;pd=pk==k?-pd:1;pk=k;$('pdir').value=String(pd);if([...$('psort').options].some(o=>o.value==k))$('psort').value=k;prender()});
@@ -142,6 +266,96 @@ $('showall').onclick=()=>{onlyId='';prender();window.scrollTo(0,0)};
 if(UP.get('sort')&&[...$('psort').options].some(o=>o.value==UP.get('sort'))){pk=UP.get('sort');$('psort').value=pk}if(UP.get('dir')=='-1'){pd=-1;$('pdir').value='-1'}
 prender();
 if(onlyId){const c=document.getElementById('card-'+onlyId)||document.querySelector('#ptb tr');if(c&&c.scrollIntoView)setTimeout(()=>c.scrollIntoView({behavior:'smooth',block:'start'}),50)}
+// ---- origin controls
+function distCommit(o,msg=''){
+ distApply(o,true);
+ distMessage(msg);
+ prender();
+}
+$('distform').onsubmit=async e=>{
+ e.preventDefault();
+ const q=$('distaddr').value.trim();
+ const token=distCancel();
+ if(!q){distMessage('Enter an address, city, or ZIP code.',true);return}
+ if(document.activeElement==$('distaddr'))$('distaddr').blur();
+ distMessage('Looking up address…');
+ const run=async()=>{
+   if(token!=distRequest)return;
+   const key=q.toLowerCase();
+   try{
+     let result=distCache.get(key);
+     if(!result){
+       const wait=Math.max(0,1100-(Date.now()-distLastRequest));
+       if(wait)await new Promise(r=>setTimeout(r,wait));
+       if(token!=distRequest)return;
+       const params=new URLSearchParams({format:'json',countrycodes:'us',limit:'1',viewbox:'-83.40,35.22,-78.50,32.00',bounded:'0',q});
+       const controller=new AbortController();
+       distFetchController=controller;
+       const timer=setTimeout(()=>controller.abort(),12000);
+       distLastRequest=Date.now();
+       let data;
+       try{
+         const response=await fetch('https://nominatim.openstreetmap.org/search?'+params.toString(),{signal:controller.signal,referrerPolicy:'strict-origin-when-cross-origin'});
+         if(response.status==429){const err=new Error('rate');err.kind='rate';throw err}
+         if(!response.ok)throw new Error('lookup failed');
+         data=await response.json();
+       }finally{
+         clearTimeout(timer);
+         if(distFetchController===controller)distFetchController=null;
+       }
+       if(!Array.isArray(data))throw new Error('unexpected response');
+       if(token!=distRequest)return;
+       if(!data.length){
+         distMessage('Address not found: "'+q+'". Try adding the city, state, or ZIP code.',true);
+         return;
+       }
+       const p=distCoords(data[0].lat,data[0].lon);
+       if(!p)throw new Error('invalid coordinates');
+       result={...p,display:String(data[0].display_name||q)};
+       distCache.delete(key);
+       distCache.set(key,result);
+       while(distCache.size>30)distCache.delete(distCache.keys().next().value);
+       try{localStorage.setItem(DIST_CACHE_KEY,JSON.stringify([...distCache]))}catch(e){}
+     }
+     if(token!=distRequest)return;
+     distCommit({lat:result.lat,lon:result.lon,label:distLabel(q),kind:'address'},'Found: '+result.display);
+   }catch(err){
+     if(token!=distRequest)return;
+     distMessage(err&&err.kind=='rate'?'The address service is busy. Please wait a moment and try again.':'Could not look up that address right now. Check your connection and try again.',true);
+   }
+ };
+ distQueue=distQueue.then(run,run);
+ await distQueue;
+};
+$('distgeo').onclick=()=>{
+ const token=distCancel();
+ if(!navigator.geolocation){
+   distMessage('This browser cannot provide your current location. You can enter an address instead.',true);
+   return;
+ }
+ distMessage('Finding your current location…');
+ let done=false;
+ const finish=()=>{if(done||token!=distRequest)return false;done=true;clearTimeout(distGeoTimer);distGeoTimer=null;return true};
+ const fail=err=>{
+   if(!finish())return;
+   if(err&&err.code==1)distMessage('Location permission was denied. You can enter an address instead, or allow location access in your browser settings.',true);
+   else if(err&&err.code==3)distMessage('Finding your location took too long. Try again, or enter an address.',true);
+   else distMessage('Your current location is not available right now. Try again, or enter an address.',true);
+ };
+ distGeoTimer=setTimeout(()=>fail({code:3}),20000);
+ try{
+   navigator.geolocation.getCurrentPosition(pos=>{
+     if(!finish())return;
+     const p=distCoords(Number(pos.coords.latitude.toFixed(6)),Number(pos.coords.longitude.toFixed(6)));
+     if(!p){distMessage('Your current location is not available right now. Try again, or enter an address.',true);return}
+     distCommit({...p,label:'your current location',kind:'geo'},'');
+   },fail,{enableHighAccuracy:false,timeout:12000,maximumAge:60000});
+ }catch(err){fail(err)}
+};
+$('distreset').onclick=()=>{distCancel();distCommit(null,'');};
+$('distmax').oninput=$('distmax').onchange=()=>{$('mmax').value=$('distmax').value;prender();};
+$('distsort').onclick=()=>{pk='milesN';pd=1;$('psort').value=pk;$('pdir').value='1';prender();};
+
 // ---- sources
 const M={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
 SRC.forEach(d=>{const m=/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d+)[-,]?.*?(20\d\d)/i.exec(d.schedule||'');d.sale=m?new Date(+m[3],M[m[1].toLowerCase()],+m[2]).getTime():(/november/i.test(d.schedule)?new Date(2026,10,2).getTime():Infinity)});
